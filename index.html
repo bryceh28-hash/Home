@@ -249,7 +249,7 @@
 
   var STORE_KEY = "home-projects-v1";
   var VER_KEY = "home-projects-seedver";
-  var SEED_VERSION = 2;
+  var SEED_VERSION = 3;
 
   var CATEGORIES = ["Exterior", "Structure & Systems", "Appliances", "Interior", "Yard & Site"];
 
@@ -295,17 +295,56 @@
           "Cheap fire prevention; matters more with an older dryer.", true); } }
   ];
 
+  // v3: bring starter-item notes/priorities up to date in saved lists — but a
+  // field is only touched if it still exactly equals its original starter
+  // value, so anything the user edited themselves is left alone.
+  var V3_FIELD_UPDATES = [
+    { match: /^roof replacement$/i, fields: [
+      { key: "notes",
+        from: "Typical asphalt shingle re-roof runs roughly $8k–$18k depending on size and layers. Get 3 quotes.",
+        to: "Sections re-done at different times — the oldest section sets the clock (see Roof inspection). Typical asphalt re-roof runs roughly $8k–$18k depending on size and layers. Get 3 quotes." } ] },
+    { match: /^furnace$/i, fields: [
+      { key: "notes",
+        from: "Replace proactively if 15–20+ years old; roughly $4k–$8k installed.",
+        to: "20+ years old, gas. Pair the decision with the hot water tank — they likely share a flue. Insulate the attic first, ask for a Manual J load calc instead of matching the old size, and re-quote estimates over a year old." } ] },
+    { match: /^hot water tank$/i, fields: [
+      { key: "notes",
+        from: "Tanks last ~8–12 years. Consider tankless while replacing; roughly $1,200–$3,500.",
+        to: "Gas tanks last ~8–12 years — at 20+, replace proactively; the failure mode is a flooded floor. Bundle with the furnace for pricing and to avoid orphaned-flue issues." } ] },
+    { match: /^attic insulation/i, fields: [
+      { key: "priority", from: "low", to: "med" },
+      { key: "notes",
+        from: "One of the best payback projects; often utility rebates available.",
+        to: "One of the best payback projects; often utility rebates available. Do before replacing the furnace so the new one can be sized smaller." } ] },
+    { match: /^new fence$/i, fields: [
+      { key: "priority", from: "med", to: "high" },
+      { key: "notes",
+        from: "Price per linear foot varies a lot by material — wood, vinyl, chain link.",
+        to: "Top-two wish. Price per linear foot varies a lot by material. If the sewer line runs through the yard, schedule after any excavation (see Sewer camera scope)." } ] }
+  ];
+
   function mergeUpdates(data) {
     var ver = parseInt(localStorage.getItem(VER_KEY), 10) || 1;
     if (ver >= SEED_VERSION) return false;
-    var added = false;
-    V2_ITEMS.forEach(function (def) {
-      if (def.ver <= ver) return;
-      var exists = data.some(function (it) { return def.skipIf.test(it.name); });
-      if (!exists) { data.push(def.make()); added = true; }
-    });
+    var changed = false;
+    if (ver < 2) {
+      V2_ITEMS.forEach(function (def) {
+        var exists = data.some(function (it) { return def.skipIf.test(it.name); });
+        if (!exists) { data.push(def.make()); changed = true; }
+      });
+    }
+    if (ver < 3) {
+      data.forEach(function (it) {
+        V3_FIELD_UPDATES.forEach(function (def) {
+          if (!def.match.test(it.name)) return;
+          def.fields.forEach(function (f) {
+            if (it[f.key] === f.from) { it[f.key] = f.to; changed = true; }
+          });
+        });
+      });
+    }
     try { localStorage.setItem(VER_KEY, String(SEED_VERSION)); } catch (e) { /* storage unavailable */ }
-    return added;
+    return changed;
   }
 
   function seed() {
