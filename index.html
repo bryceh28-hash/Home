@@ -248,6 +248,8 @@
   "use strict";
 
   var STORE_KEY = "home-projects-v1";
+  var VER_KEY = "home-projects-seedver";
+  var SEED_VERSION = 2;
 
   var CATEGORIES = ["Exterior", "Structure & Systems", "Appliances", "Interior", "Yard & Site"];
 
@@ -264,14 +266,52 @@
     { id: "low",  label: "Low" }
   ];
 
+  function mk(name, category, priority, status, cost, notes, suggested) {
+    return { id: uid(), name: name, category: category, priority: priority,
+             status: status, cost: cost || 0, notes: notes || "", suggested: !!suggested };
+  }
+
+  // Items added after the original list. Each merges into an existing saved
+  // list exactly once (tracked by VER_KEY), and is skipped if a project with
+  // a matching name is already there — so user-added items never duplicate.
+  var V2_ITEMS = [
+    { skipIf: /slid/i, ver: 2, make: function () {
+        return mk("Sliding patio door", "Exterior", "high", "todo", 0,
+          "Top-two wish alongside the fence. Split out from exterior doors so it carries its own quote and status."); } },
+    { skipIf: /camera|scope/i, ver: 2, make: function () {
+        return mk("Sewer camera scope", "Structure & Systems", "high", "todo", 0,
+          "~$150–400. Do early — the result sequences the driveway, and the fence if the line runs through the yard.", true); } },
+    { skipIf: /roof inspection/i, ver: 2, make: function () {
+        return mk("Roof inspection", "Exterior", "med", "todo", 0,
+          "Cheap. Ask: life left on the oldest section, and how many shingle layers (2 = mandatory tear-off). Turns “coming soon” into a planned year.", true); } },
+    { skipIf: /chimney|flue/i, ver: 2, make: function () {
+        return mk("Chimney & flue inspection", "Structure & Systems", "med", "todo", 0,
+          "Ties into the furnace/hot-water decision — a high-efficiency furnace side-vents and can leave the water heater orphaned on the old flue.", true); } },
+    { skipIf: /radon/i, ver: 2, make: function () {
+        return mk("Radon test", "Structure & Systems", "low", "todo", 0,
+          "~$20 kit. Worth doing before foundation work — remediation ties into it.", true); } },
+    { skipIf: /dryer vent/i, ver: 2, make: function () {
+        return mk("Dryer vent cleaning", "Appliances", "low", "todo", 0,
+          "Cheap fire prevention; matters more with an older dryer.", true); } }
+  ];
+
+  function mergeUpdates(data) {
+    var ver = parseInt(localStorage.getItem(VER_KEY), 10) || 1;
+    if (ver >= SEED_VERSION) return false;
+    var added = false;
+    V2_ITEMS.forEach(function (def) {
+      if (def.ver <= ver) return;
+      var exists = data.some(function (it) { return def.skipIf.test(it.name); });
+      if (!exists) { data.push(def.make()); added = true; }
+    });
+    try { localStorage.setItem(VER_KEY, String(SEED_VERSION)); } catch (e) { /* storage unavailable */ }
+    return added;
+  }
+
   function seed() {
-    var mk = function (name, category, priority, status, cost, notes, suggested) {
-      return { id: uid(), name: name, category: category, priority: priority,
-               status: status, cost: cost || 0, notes: notes || "", suggested: !!suggested };
-    };
     return [
       // Exterior
-      mk("Roof replacement", "Exterior", "high", "todo", 0, "Typical asphalt shingle re-roof runs roughly $8k–$18k depending on size and layers. Get 3 quotes."),
+      mk("Roof replacement", "Exterior", "high", "todo", 0, "Sections re-done at different times — the oldest section sets the clock (see Roof inspection). Typical asphalt re-roof runs roughly $8k–$18k depending on size and layers. Get 3 quotes."),
       mk("Windows", "Exterior", "med", "todo", 0, "Often phased a few windows at a time; roughly $400–$1,200 per window installed."),
       mk("Siding", "Exterior", "med", "todo", 0, "Vinyl is the budget option; fiber cement costs more but lasts. Coordinate with window timing if possible."),
       mk("Exterior doors", "Exterior", "med", "todo", 0, "Entry, back, and storm doors."),
@@ -281,10 +321,10 @@
       // Structure & Systems
       mk("Foundation repair", "Structure & Systems", "high", "todo", 0, "Get a structural assessment first — the fix ranges from crack sealing to piering."),
       mk("Sewer & plumbing repair/replacement", "Structure & Systems", "high", "todo", 0, "A camera inspection (~$150–$400) tells you whether it’s spot repair or full replacement."),
-      mk("Furnace", "Structure & Systems", "high", "todo", 0, "Replace proactively if 15–20+ years old; roughly $4k–$8k installed."),
-      mk("Hot water tank", "Structure & Systems", "high", "todo", 0, "Tanks last ~8–12 years. Consider tankless while replacing; roughly $1,200–$3,500."),
+      mk("Furnace", "Structure & Systems", "high", "todo", 0, "20+ years old, gas. Pair the decision with the hot water tank — they likely share a flue. Insulate the attic first, ask for a Manual J load calc instead of matching the old size, and re-quote estimates over a year old."),
+      mk("Hot water tank", "Structure & Systems", "high", "todo", 0, "Gas tanks last ~8–12 years — at 20+, replace proactively; the failure mode is a flooded floor. Bundle with the furnace for pricing and to avoid orphaned-flue issues."),
       mk("Electrical panel & wiring check", "Structure & Systems", "med", "todo", 0, "Worth an inspection if the panel is older or fuses/breakers act up — also required capacity for any future EV/AC.", true),
-      mk("Attic insulation & air sealing", "Structure & Systems", "low", "todo", 0, "One of the best payback projects; often utility rebates available.", true),
+      mk("Attic insulation & air sealing", "Structure & Systems", "med", "todo", 0, "One of the best payback projects; often utility rebates available. Do before replacing the furnace so the new one can be sized smaller.", true),
       mk("Smoke & CO detectors", "Structure & Systems", "low", "todo", 0, "Cheap and quick — replace units older than 10 years.", true),
 
       // Appliances
@@ -299,10 +339,10 @@
       mk("Tile & grout repair", "Interior", "med", "todo", 0, "Regrouting is cheap if tiles are sound; watch for loose tiles that hint at subfloor issues."),
 
       // Yard & Site
-      mk("New fence", "Yard & Site", "med", "todo", 0, "Price per linear foot varies a lot by material — wood, vinyl, chain link."),
+      mk("New fence", "Yard & Site", "high", "todo", 0, "Top-two wish. Price per linear foot varies a lot by material. If the sewer line runs through the yard, schedule after any excavation (see Sewer camera scope)."),
       mk("New driveway", "Yard & Site", "med", "todo", 0, "Do after any sewer/foundation excavation so it isn’t dug up again."),
       mk("Grading & drainage", "Yard & Site", "low", "todo", 0, "Make sure ground slopes away from the house — protects the foundation work.", true)
-    ];
+    ].concat(V2_ITEMS.map(function (def) { return def.make(); }));
   }
 
   function uid() { return "p" + Math.random().toString(36).slice(2, 9) + Date.now().toString(36); }
@@ -312,11 +352,15 @@
       var raw = localStorage.getItem(STORE_KEY);
       if (raw) {
         var data = JSON.parse(raw);
-        if (Array.isArray(data) && data.length) return data;
+        if (Array.isArray(data) && data.length) {
+          if (mergeUpdates(data)) save(data);
+          return data;
+        }
       }
     } catch (e) { /* fall through to seed */ }
     var s = seed();
     save(s);
+    try { localStorage.setItem(VER_KEY, String(SEED_VERSION)); } catch (e2) { /* storage unavailable */ }
     return s;
   }
   function save(data) {
