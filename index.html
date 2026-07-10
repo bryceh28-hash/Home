@@ -205,8 +205,26 @@
   .btn.danger:hover { border-color: var(--crit); filter: none; }
 
   .empty { color: var(--muted); text-align: center; padding: 40px 0; }
-  footer { margin-top: 36px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; color: var(--muted); font-size: 12.5px; }
+  footer { margin-top: 36px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; color: var(--muted); font-size: 12.5px; }
   footer .btn { font-size: 12.5px; padding: 5px 10px; }
+
+  .sync-pill {
+    display: inline-flex; align-items: center; gap: 6px; border-radius: 999px;
+    padding: 3px 11px; font-size: 12px; font-weight: 600;
+    background: var(--surface-2); color: var(--ink-2); max-width: 100%;
+  }
+  .sync-pill::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .sync-pill.ok::before   { background: var(--good); }
+  .sync-pill.busy::before { background: var(--info); }
+  .sync-pill.err::before  { background: var(--crit-stripe); }
+  .sync-pill.err { color: var(--crit); background: var(--crit-soft); }
+
+  .sync-panel {
+    margin-top: 14px; background: var(--surface); border: 1px solid var(--hairline-soft);
+    border-radius: 10px; box-shadow: var(--shadow); padding: 16px 18px;
+  }
+  .sync-panel h3 { margin: 0 0 6px; font-size: 15px; font-weight: 700; }
+  .sync-panel p { margin: 0 0 12px; color: var(--ink-2); font-size: 13px; max-width: 72ch; }
 
   @media (max-width: 560px) {
     .row { grid-template-columns: 1fr; }
@@ -222,8 +240,8 @@
   <p class="eyebrow">Bryce&rsquo;s house</p>
   <h1>Home Projects</h1>
   <p class="sub">Every repair, replacement, and upgrade in one place. Click any project to edit its
-  priority, status, cost estimate, or notes &mdash; changes save automatically in this browser.
-  Priorities are pre-set by typical urgency (water, structure, and heat first); adjust to your situation.</p>
+  priority, status, cost estimate, or notes &mdash; changes save automatically, and sync to GitHub
+  on every device once connected (Sync settings, bottom of the page).</p>
 
   <div class="stats" id="stats"></div>
   <div class="progress" aria-hidden="true"><div id="progressBar" style="width:0%"></div></div>
@@ -237,10 +255,34 @@
   <div id="sections"></div>
 
   <footer>
-    <span>Data lives in this browser only.</span>
+    <span class="sync-pill" id="syncStatus">Local only</span>
+    <button class="btn ghost" id="syncNowBtn" hidden>Sync now</button>
+    <button class="btn ghost" id="syncSetupBtn">Sync settings</button>
+    <button class="btn ghost" id="importBtn">Import JSON</button>
     <button class="btn ghost" id="exportBtn">Export JSON</button>
     <button class="btn ghost" id="resetBtn">Reset to starter list</button>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
   </footer>
+
+  <div class="sync-panel" id="syncPanel" hidden>
+    <h3>Sync with GitHub</h3>
+    <p>Saves the list to a GitHub repo so every device sees the same data. Use a <strong>private</strong>
+    repo to keep costs and notes off the public internet. Create a fine-grained token at
+    GitHub &rarr; Settings &rarr; Developer settings &rarr; Fine-grained tokens: repository access
+    &ldquo;Only select repositories&rdquo; &rarr; your data repo, permission &ldquo;Contents: Read and write&rdquo;.
+    The token is stored only in this browser &mdash; treat it like a password.</p>
+    <div class="fields">
+      <div class="field"><label for="repoInput">Data repo (owner/name)</label>
+        <input id="repoInput" placeholder="bryceh28-hash/home-data" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="tokenInput">Access token</label>
+        <input id="tokenInput" type="password" placeholder="github_pat_&hellip;" autocomplete="off"></div>
+    </div>
+    <div class="editor-actions">
+      <button class="btn danger" id="disconnectBtn">Disconnect</button>
+      <button class="btn ghost" id="closePanelBtn">Close</button>
+      <button class="btn" id="connectBtn">Save &amp; connect</button>
+    </div>
+  </div>
 </div>
 
 <script>
@@ -392,18 +434,168 @@
       if (raw) {
         var data = JSON.parse(raw);
         if (Array.isArray(data) && data.length) {
-          if (mergeUpdates(data)) save(data);
+          if (mergeUpdates(data)) saveLocal(data);
           return data;
         }
       }
     } catch (e) { /* fall through to seed */ }
     var s = seed();
-    save(s);
+    saveLocal(s);
     try { localStorage.setItem(VER_KEY, String(SEED_VERSION)); } catch (e2) { /* storage unavailable */ }
     return s;
   }
-  function save(data) {
+  // cache write only — never flags a sync. Seeding and adopting remote data go
+  // through here; user-driven changes go through save() so they push.
+  function saveLocal(data) {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(data)); } catch (e) { /* storage unavailable */ }
+  }
+  function save(data) {
+    saveLocal(data);
+    if (ghToken) { markDirty(); schedulePush(); }
+  }
+
+  /* ---------- GitHub sync ---------- */
+  var TOKEN_KEY = "home-projects-ghtoken";
+  var REPO_KEY = "home-projects-datarepo";
+  var DIRTY_KEY = "home-projects-dirty";
+  var DATA_PATH = "projects.json";
+  var DEFAULT_REPO = "bryceh28-hash/home-data";
+
+  var ghToken = null, ghRepo = DEFAULT_REPO, ghSha = null;
+  var pushTimer = null, pushing = false, pushQueued = false;
+  try {
+    ghToken = localStorage.getItem(TOKEN_KEY) || null;
+    ghRepo = localStorage.getItem(REPO_KEY) || DEFAULT_REPO;
+  } catch (e) { /* storage unavailable */ }
+
+  function apiUrl() { return "https://api.github.com/repos/" + ghRepo + "/contents/" + DATA_PATH; }
+  function ghFetch(method, url, body) {
+    return fetch(url, {
+      method: method,
+      headers: Object.assign({
+        "Authorization": "Bearer " + ghToken,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"
+      }, body ? { "Content-Type": "application/json" } : {}),
+      body: body ? JSON.stringify(body) : undefined
+    });
+  }
+  function b64encode(str) {
+    var bytes = new TextEncoder().encode(str), bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function b64decode(b64) {
+    var bin = atob(String(b64).replace(/\s/g, ""));
+    var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+  function markDirty() {
+    try { localStorage.setItem(DIRTY_KEY, "1"); } catch (e) { /* storage unavailable */ }
+  }
+  function clearDirty() {
+    try { localStorage.removeItem(DIRTY_KEY); } catch (e) { /* storage unavailable */ }
+  }
+  function isDirty() {
+    try { return localStorage.getItem(DIRTY_KEY) === "1"; } catch (e) { return false; }
+  }
+
+  function setSync(state, msg) {
+    var el = document.getElementById("syncStatus");
+    if (!el) return;
+    el.className = "sync-pill" + (state ? " " + state : "");
+    el.textContent = msg;
+    var now = document.getElementById("syncNowBtn");
+    if (now) now.hidden = !ghToken;
+  }
+  function syncErrorMessage(status) {
+    if (status === 401 || status === 403) return "Sync error — token rejected or expired. Open Sync settings.";
+    if (status === 404) return "Sync error — repo " + ghRepo + " not found, or token can’t access it.";
+    return "Sync error (HTTP " + status + "). Changes are saved locally.";
+  }
+  function networkErrorMessage() {
+    return "Can’t reach GitHub from this page — changes saved locally. Use the GitHub Pages copy to sync.";
+  }
+
+  function remoteLoad() {
+    return ghFetch("GET", apiUrl() + "?ref=main&cachebust=" + Date.now()).then(function (r) {
+      if (r.status === 404) return { items: null, sha: null };
+      if (!r.ok) throw { http: r.status };
+      return r.json().then(function (j) {
+        var parsed = null;
+        try { parsed = JSON.parse(b64decode(j.content)); } catch (e) { /* corrupt remote; treat as empty */ }
+        return { items: Array.isArray(parsed) && parsed.length ? parsed : null, sha: j.sha };
+      });
+    });
+  }
+
+  function schedulePush() {
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushNow, 1200);
+  }
+  function pushNow() {
+    if (!ghToken) return;
+    if (pushing) { pushQueued = true; return; }
+    pushing = true;
+    setSync("busy", "Syncing…");
+    var body = {
+      message: "Update home projects",
+      content: b64encode(JSON.stringify(items, null, 2)),
+      branch: "main"
+    };
+    if (ghSha) body.sha = ghSha;
+    ghFetch("PUT", apiUrl(), body).then(function (r) {
+      if (r.status === 409 || r.status === 422) {
+        // stale or missing sha — re-read it and try once more (last write wins)
+        return remoteLoad().then(function (rem) {
+          body.sha = rem.sha || undefined;
+          if (!body.sha) delete body.sha;
+          return ghFetch("PUT", apiUrl(), body);
+        });
+      }
+      return r;
+    }).then(function (r) {
+      if (!r.ok) throw { http: r.status };
+      return r.json();
+    }).then(function (j) {
+      ghSha = j.content && j.content.sha;
+      clearDirty();
+      setSync("ok", "Synced");
+    }).catch(function (err) {
+      setSync("err", err && err.http ? syncErrorMessage(err.http) : networkErrorMessage());
+    }).finally(function () {
+      pushing = false;
+      if (pushQueued) { pushQueued = false; schedulePush(); }
+    });
+  }
+
+  function initSync(fromConnect) {
+    if (!ghToken) { setSync("", "Local only — set up sync to share across devices"); return; }
+    setSync("busy", "Connecting…");
+    remoteLoad().then(function (rem) {
+      ghSha = rem.sha;
+      if (fromConnect && rem.items && JSON.stringify(rem.items) !== JSON.stringify(items) &&
+          !confirm("A synced list already exists in " + ghRepo + ".\n\nOK — load the synced list on this device (replaces what’s shown here).\nCancel — keep this device’s list and overwrite the synced copy.")) {
+        markDirty();
+        pushNow();
+        return;
+      }
+      if (rem.items && !isDirty()) {
+        // remote is the source of truth when we have no unsent local edits
+        items = rem.items;
+        if (mergeUpdates(items)) { markDirty(); schedulePush(); }
+        saveLocal(items);
+        renderAll();
+        setSync("ok", "Synced");
+      } else {
+        // no remote file yet, or we have local edits to send — push what we have
+        markDirty();
+        pushNow();
+      }
+    }).catch(function (err) {
+      setSync("err", err && err.http ? syncErrorMessage(err.http) : networkErrorMessage());
+    });
   }
 
   var items = load();
@@ -631,14 +823,90 @@
   });
 
   document.getElementById("resetBtn").addEventListener("click", function () {
-    if (!confirm("Replace everything with the original starter list? Your edits will be lost.")) return;
+    var warn = ghToken
+      ? "Replace everything with the original starter list? This overwrites the synced copy too."
+      : "Replace everything with the original starter list? Your edits will be lost.";
+    if (!confirm(warn)) return;
     items = seed();
     openId = null;
     save(items); renderAll();
   });
 
+  /* ---------- sync & import UI ---------- */
+  var panel = document.getElementById("syncPanel");
+  document.getElementById("syncSetupBtn").addEventListener("click", function () {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+      document.getElementById("repoInput").value = ghRepo;
+      document.getElementById("tokenInput").value = ghToken || "";
+      panel.scrollIntoView({ block: "nearest" });
+      document.getElementById(ghToken ? "repoInput" : "tokenInput").focus();
+    }
+  });
+  document.getElementById("closePanelBtn").addEventListener("click", function () { panel.hidden = true; });
+
+  document.getElementById("connectBtn").addEventListener("click", function () {
+    var repo = document.getElementById("repoInput").value.trim() || DEFAULT_REPO;
+    var tok = document.getElementById("tokenInput").value.trim();
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { alert("Repo should look like owner/name, e.g. " + DEFAULT_REPO); return; }
+    if (!tok) { alert("Paste an access token to connect."); return; }
+    ghRepo = repo; ghToken = tok; ghSha = null;
+    try {
+      localStorage.setItem(REPO_KEY, ghRepo);
+      localStorage.setItem(TOKEN_KEY, ghToken);
+    } catch (e) { /* storage unavailable */ }
+    panel.hidden = true;
+    initSync(true);
+  });
+
+  document.getElementById("disconnectBtn").addEventListener("click", function () {
+    ghToken = null; ghSha = null;
+    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(DIRTY_KEY); } catch (e) { /* storage unavailable */ }
+    panel.hidden = true;
+    setSync("", "Local only — set up sync to share across devices");
+  });
+
+  document.getElementById("syncNowBtn").addEventListener("click", function () {
+    if (isDirty()) pushNow(); else initSync();
+  });
+
+  document.getElementById("importBtn").addEventListener("click", function () {
+    document.getElementById("importFile").click();
+  });
+  document.getElementById("importFile").addEventListener("change", function (e) {
+    var file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      var data;
+      try { data = JSON.parse(reader.result); } catch (err) { alert("That file isn’t valid JSON."); return; }
+      if (!Array.isArray(data) || !data.length || !data.every(function (x) { return x && typeof x.name === "string"; })) {
+        alert("That file doesn’t look like an exported project list."); return;
+      }
+      if (!confirm("Replace your current list with the " + data.length + " projects in this file?" +
+                   (ghToken ? " The synced copy updates too." : ""))) return;
+      items = data.map(function (x) {
+        return {
+          id: typeof x.id === "string" && x.id ? x.id : uid(),
+          name: x.name,
+          category: CATEGORIES.indexOf(x.category) !== -1 ? x.category : CATEGORIES[0],
+          priority: prRank.hasOwnProperty(x.priority) ? x.priority : "med",
+          status: stRank.hasOwnProperty(x.status) ? x.status : "todo",
+          cost: Number(x.cost) || 0,
+          notes: typeof x.notes === "string" ? x.notes : "",
+          suggested: !!x.suggested
+        };
+      });
+      openId = null;
+      save(items); renderAll();
+    };
+    reader.readAsText(file);
+  });
+
   function renderAll() { renderStats(); renderChips(); renderSections(); }
   renderAll();
+  initSync();
 })();
 </script>
 <!-- ARTIFACT-END -->
