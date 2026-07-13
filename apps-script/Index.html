@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BJ Tracker</title>
+<style>
+  :root {
+    --paper: #FBF7F8;
+    --surface: #F3E6EA;
+    --line: #E3D2D8;
+    --ink: #241722;
+    --muted: #7A6470;
+    --accent: #8E2C48;
+    --accent-ink: #FFFFFF;
+    --yes: #3D7A5C;
+    --no: #C9B4BC;
+    --danger: #A83232;
+    --shadow: 0 1px 2px rgba(36, 23, 34, 0.06), 0 4px 14px rgba(36, 23, 34, 0.05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #1C1219;
+      --surface: #2A1C25;
+      --line: #3D2B36;
+      --ink: #F1E4EA;
+      --muted: #A88E9B;
+      --accent: #E489A2;
+      --accent-ink: #2A0E18;
+      --yes: #7FC9A4;
+      --no: #4A3540;
+      --danger: #E08080;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 14px rgba(0, 0, 0, 0.25);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Avenir Next", "Avenir", "Segoe UI", "Helvetica Neue", system-ui, sans-serif;
+    line-height: 1.5;
+  }
+  .wrap {
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 40px 20px 80px;
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+  }
+
+  header .eyebrow {
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  h1 {
+    margin: 4px 0 2px;
+    font-family: "Didot", "Bodoni MT", "Bodoni 72", "Playfair Display", Georgia, serif;
+    font-weight: 500;
+    font-size: clamp(34px, 6vw, 48px);
+    letter-spacing: 0.01em;
+    text-wrap: balance;
+  }
+  header p {
+    margin: 0;
+    color: var(--muted);
+    font-size: 15px;
+    max-width: 46ch;
+  }
+
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 12px;
+  }
+  .tile {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px 18px 14px;
+    box-shadow: var(--shadow);
+  }
+  .tile .num {
+    font-family: "Didot", "Bodoni MT", "Bodoni 72", "Playfair Display", Georgia, serif;
+    font-size: 36px;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+  }
+  .tile .num small { font-size: 20px; color: var(--muted); }
+  .tile .label {
+    margin-top: 4px;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .tile.key { border-color: var(--accent); }
+  .tile.key .num { color: var(--accent); }
+
+  .logbar {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .logbar input[type="date"] {
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 9px 12px;
+    color-scheme: light dark;
+  }
+  .chip {
+    font: inherit;
+    font-size: 14px;
+    font-weight: 500;
+    padding: 9px 16px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--paper);
+    color: var(--muted);
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .chip[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-ink);
+  }
+  .chip:focus-visible, .logbar input:focus-visible, .btn:focus-visible,
+  .cell-toggle:focus-visible, .del:focus-visible, .ghost:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .btn {
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    margin-left: auto;
+    padding: 10px 22px;
+    border-radius: 8px;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+    cursor: pointer;
+  }
+  .btn:hover { filter: brightness(1.08); }
+  .btn[disabled] { opacity: 0.6; cursor: default; }
+
+  .ledger {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .ledger-scroll { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    min-width: 560px;
+  }
+  thead th {
+    text-align: left;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 12px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  thead th.c, td.c { text-align: center; }
+  tbody td {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    font-size: 15px;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  td.date {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  td.date .dow { color: var(--muted); font-size: 13px; margin-left: 8px; }
+  .cell-toggle {
+    font: inherit;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1.5px solid var(--no);
+    background: transparent;
+    color: transparent;
+    cursor: pointer;
+    line-height: 1;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  .cell-toggle[aria-pressed="true"] {
+    background: var(--yes);
+    border-color: var(--yes);
+    color: var(--paper);
+    font-weight: 700;
+  }
+  .del {
+    font: inherit;
+    font-size: 13px;
+    border: none;
+    background: none;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 6px 8px;
+    border-radius: 6px;
+  }
+  .del:hover { color: var(--danger); }
+
+  .empty {
+    padding: 42px 20px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 15px;
+  }
+
+  footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--muted);
+    font-size: 13px;
+    flex-wrap: wrap;
+  }
+  .ghost {
+    font: inherit;
+    font-size: 13px;
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .ghost:hover { color: var(--ink); border-color: var(--muted); }
+
+  #sync.saving { color: var(--accent); }
+  #sync.error { color: var(--danger); }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="eyebrow">Private ledger</div>
+    <h1>BJ Tracker</h1>
+    <p>The running record of give and take. Log the night, check what happened, and the numbers keep themselves.</p>
+  </header>
+
+  <section class="stats" aria-label="Totals">
+    <div class="tile"><div class="num" id="stat-bj">0</div><div class="label">BJs received</div></div>
+    <div class="tile"><div class="num" id="stat-massage">0</div><div class="label">Massages given</div></div>
+    <div class="tile key"><div class="num" id="stat-norebate">0</div><div class="label">Rubs, no return</div></div>
+    <div class="tile"><div class="num" id="stat-rate">–</div><div class="label">Massage → BJ rate</div></div>
+  </section>
+
+  <section class="logbar" aria-label="Log a new entry">
+    <input type="date" id="new-date" aria-label="Date">
+    <button class="chip" id="new-massage" aria-pressed="false">Massage given</button>
+    <button class="chip" id="new-into" aria-pressed="false">She was into it</button>
+    <button class="chip" id="new-bj" aria-pressed="false">BJ received</button>
+    <button class="btn" id="add">Log it</button>
+  </section>
+
+  <section class="ledger" aria-label="Entries">
+    <div class="ledger-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th class="c">Massage given</th>
+            <th class="c">She was into it</th>
+            <th class="c">BJ</th>
+            <th class="c"></th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="empty" id="empty">Loading your ledger…</div>
+  </section>
+
+  <footer>
+    <span id="count">0 entries</span>
+    <span>·</span>
+    <span id="sync">Synced to your Google account</span>
+    <button class="ghost" id="export" style="margin-left:auto">Export CSV</button>
+  </footer>
+</div>
+
+<script>
+(function () {
+  var entries = [];
+  var syncEl = document.getElementById("sync");
+
+  function api(fn) {
+    var args = [].slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var runner = google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(reject);
+      runner[fn].apply(runner, args);
+    });
+  }
+
+  function setSync(state, text) {
+    syncEl.className = state || "";
+    syncEl.textContent = text;
+  }
+
+  function saving(promise) {
+    setSync("saving", "Saving…");
+    return promise.then(function (list) {
+      entries = list;
+      setSync("", "Synced to your Google account");
+      render();
+    }).catch(function (err) {
+      setSync("error", "Couldn't save — check connection and refresh");
+      throw err;
+    });
+  }
+
+  function todayISO() {
+    var d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+
+  function fmtDate(iso) {
+    var p = String(iso).split("-");
+    var d = new Date(+p[0], +p[1] - 1, +p[2]);
+    var dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()];
+    var mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+    return { main: mon + " " + d.getDate() + ", " + d.getFullYear(), dow: dow };
+  }
+
+  var dateInput = document.getElementById("new-date");
+  dateInput.value = todayISO();
+
+  var newChips = { massage: document.getElementById("new-massage"), into: document.getElementById("new-into"), bj: document.getElementById("new-bj") };
+  Object.keys(newChips).forEach(function (k) {
+    newChips[k].addEventListener("click", function () {
+      this.setAttribute("aria-pressed", this.getAttribute("aria-pressed") !== "true");
+    });
+  });
+
+  var addBtn = document.getElementById("add");
+  addBtn.addEventListener("click", function () {
+    if (!dateInput.value) { dateInput.focus(); return; }
+    var entry = {
+      id: Date.now() + "-" + Math.random().toString(36).slice(2, 7),
+      date: dateInput.value,
+      massage: newChips.massage.getAttribute("aria-pressed") === "true",
+      into: newChips.into.getAttribute("aria-pressed") === "true",
+      bj: newChips.bj.getAttribute("aria-pressed") === "true"
+    };
+    addBtn.disabled = true;
+    saving(api("addEntry", entry)).then(function () {
+      Object.keys(newChips).forEach(function (k) { newChips[k].setAttribute("aria-pressed", "false"); });
+      dateInput.value = todayISO();
+    }).finally(function () { addBtn.disabled = false; });
+  });
+
+  function toggleField(entry, field) {
+    entry[field] = !entry[field];
+    render();
+    saving(api("setField", entry.id, field, entry[field]));
+  }
+
+  function removeEntry(id) {
+    entries = entries.filter(function (e) { return e.id !== id; });
+    render();
+    saving(api("removeEntry", id));
+  }
+
+  function cellToggle(entry, field, label) {
+    var b = document.createElement("button");
+    b.className = "cell-toggle";
+    b.setAttribute("aria-pressed", entry[field] ? "true" : "false");
+    b.setAttribute("aria-label", label + " on " + entry.date);
+    b.textContent = "✓";
+    b.addEventListener("click", function () { toggleField(entry, field); });
+    return b;
+  }
+
+  function render() {
+    var tbody = document.getElementById("rows");
+    tbody.textContent = "";
+    var sorted = entries.slice().sort(function (a, b) {
+      return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.id < b.id ? 1 : -1);
+    });
+
+    sorted.forEach(function (e) {
+      var tr = document.createElement("tr");
+
+      var tdDate = document.createElement("td");
+      tdDate.className = "date";
+      var f = fmtDate(e.date);
+      tdDate.textContent = f.main;
+      var dow = document.createElement("span");
+      dow.className = "dow";
+      dow.textContent = f.dow;
+      tdDate.appendChild(dow);
+      tr.appendChild(tdDate);
+
+      [["massage", "Massage given"], ["into", "She was into it"], ["bj", "BJ received"]].forEach(function (pair) {
+        var td = document.createElement("td");
+        td.className = "c";
+        td.appendChild(cellToggle(e, pair[0], pair[1]));
+        tr.appendChild(td);
+      });
+
+      var tdDel = document.createElement("td");
+      tdDel.className = "c";
+      var del = document.createElement("button");
+      del.className = "del";
+      del.textContent = "Remove";
+      del.setAttribute("aria-label", "Remove entry from " + e.date);
+      del.addEventListener("click", function () { removeEntry(e.id); });
+      tdDel.appendChild(del);
+      tr.appendChild(tdDel);
+
+      tbody.appendChild(tr);
+    });
+
+    var empty = document.getElementById("empty");
+    empty.hidden = entries.length > 0;
+    empty.textContent = "Nothing logged yet. Pick a date above and log your first entry.";
+
+    var bj = 0, massage = 0, noRebate = 0, massageBj = 0;
+    entries.forEach(function (e) {
+      if (e.bj) bj++;
+      if (e.massage) {
+        massage++;
+        if (e.bj) massageBj++; else noRebate++;
+      }
+    });
+    document.getElementById("stat-bj").textContent = bj;
+    document.getElementById("stat-massage").textContent = massage;
+    document.getElementById("stat-norebate").textContent = noRebate;
+    var rate = document.getElementById("stat-rate");
+    if (massage === 0) {
+      rate.textContent = "–";
+    } else {
+      rate.innerHTML = Math.round((massageBj / massage) * 100) + "<small>%</small>";
+    }
+    document.getElementById("count").textContent = entries.length + (entries.length === 1 ? " entry" : " entries");
+  }
+
+  document.getElementById("export").addEventListener("click", function () {
+    var lines = ["date,massage_given,she_was_into_it,bj_received"];
+    entries.slice().sort(function (a, b) { return a.date < b.date ? -1 : 1; }).forEach(function (e) {
+      lines.push([e.date, e.massage ? "yes" : "no", e.into ? "yes" : "no", e.bj ? "yes" : "no"].join(","));
+    });
+    var blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "bj-tracker.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  });
+
+  setSync("saving", "Loading…");
+  api("getEntries").then(function (list) {
+    entries = list;
+    setSync("", "Synced to your Google account");
+    render();
+  }).catch(function () {
+    setSync("error", "Couldn't load — refresh to retry");
+  });
+})();
+</script>
+</body>
+</html>
