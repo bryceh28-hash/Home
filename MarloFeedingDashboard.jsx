@@ -13,11 +13,20 @@ import {
   Sparkles,
   Heart,
   PartyPopper,
+  Cloud,
+  CloudOff,
+  Copy,
+  RefreshCw,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
 /*  Marlo's Weekly Feeding Dashboard 🐾                                */
 /*  Single-file React component · Tailwind CSS · lucide-react icons    */
+/*                                                                     */
+/*  Shared mode: state lives in a free JSON "room" (jsonblob.com) so   */
+/*  Ashley, Liv & the helper all see the same checkmarks. The room id  */
+/*  rides in the URL (?room=…) — everyone uses the same link. If the   */
+/*  network is unreachable the tracker still works on-device.          */
 /* ------------------------------------------------------------------ */
 
 const SLOTS = [
@@ -43,7 +52,7 @@ const FEEDERS = {
     fill: "bg-[#EEF7FD]",
   },
   helper: {
-    name: "Flex Helper",
+    name: "Helper",
     emoji: "🌿",
     chip: "bg-[#DFF5E7] border-[#A4E0BE] text-[#2E8F60]",
     dot: "bg-[#8CD9AF]",
@@ -67,13 +76,19 @@ const WEEK = [
   },
 ];
 
-const STORAGE_KEY = "marlo-feeding-week-v1";
+const STORAGE_KEY = "marlo-feeding-week-v2";
+const ROOM_KEY = "marlo-feeding-room";
+const ME_KEY = "marlo-feeding-me";
 const TOTAL_MEALS = 7 * SLOTS.length;
+const CLOUD_API =
+  (typeof window !== "undefined" && window.__MARLO_CLOUD_API__) ||
+  "https://jsonblob.com/api/jsonBlob";
+const POLL_MS = 12000;
 
-/* ---------- helpers ---------- */
+/* ---------- date helpers ---------- */
 
 function weekKeyFor(date) {
-  // Key the stored data to the week's Sunday so a new week starts fresh
+  // Key the data to the week's Sunday so a new week starts fresh
   const d = new Date(date);
   d.setHours(0, 0, 0, 0);
   d.setDate(d.getDate() - d.getDay());
@@ -91,26 +106,104 @@ function weekDates(date) {
   });
 }
 
-function loadChecks(weekKey) {
+/* ---------- shared-state helpers ----------
+   State shape: { weekKey, resetAt, checks: { "dayIdx-slotId": { on, by, t } } }
+   Every checkmark carries a timestamp; merging keeps the newest entry per
+   slot, so three people can tap away at once without clobbering each other.
+   "Reset Week" stamps resetAt and drops anything older than it.            */
+
+function freshState(weekKey) {
+  return { weekKey, resetAt: 0, checks: {} };
+}
+
+function normalizeState(s, weekKey) {
+  return s && s.weekKey === weekKey && s.checks ? s : freshState(weekKey);
+}
+
+function mergeStates(a, b, weekKey) {
+  a = normalizeState(a, weekKey);
+  b = normalizeState(b, weekKey);
+  const resetAt = Math.max(a.resetAt || 0, b.resetAt || 0);
+  const checks = {};
+  for (const src of [a.checks, b.checks]) {
+    for (const [k, v] of Object.entries(src)) {
+      if (!v || (v.t || 0) <= resetAt) continue;
+      if (!checks[k] || (checks[k].t || 0) < (v.t || 0)) checks[k] = v;
+    }
+  }
+  return { weekKey, resetAt, checks };
+}
+
+function statesEqual(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function loadLocal(weekKey) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const saved = JSON.parse(raw);
-    return saved.weekKey === weekKey ? saved.checks || {} : {};
+    return normalizeState(JSON.parse(localStorage.getItem(STORAGE_KEY)), weekKey);
   } catch {
-    return {};
+    return freshState(weekKey);
+  }
+}
+
+function readStored(key) {
+  try {
+    return localStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeStored(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable — session still works */
+  }
+}
+
+function roomFromUrl() {
+  try {
+    return new URLSearchParams(window.location.search).get("room") || "";
+  } catch {
+    return "";
+  }
+}
+
+async function cloudFetch(url, opts = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    return await fetch(url, {
+      ...opts,
+      signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 /* ---------- tiny presentational bits ---------- */
 
-function FeederChip({ id, size = "md", suffix }) {
+function FeederChip({ id, size = "md", suffix, selected, onClick }) {
   const f = FEEDERS[id];
   const pad = size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-2.5 py-1 text-xs";
+  const cls = `inline-flex items-center gap-1 rounded-full border-2 font-bold ${pad} ${f.chip} ${
+    selected ? "ring-2 ring-offset-1 ring-[#BE3D7F]" : ""
+  }`;
+  if (onClick) {
+    return (
+      <button onClick={onClick} aria-pressed={!!selected} className={`${cls} transition-transform hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#BE3D7F]`}>
+        <span aria-hidden="true">{f.emoji}</span>
+        {f.name}
+        {selected && <span className="opacity-70">· you</span>}
+        {suffix && <span className="font-extrabold opacity-70">{suffix}</span>}
+      </button>
+    );
+  }
   return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full border-2 font-bold ${pad} ${f.chip}`}
-    >
+    <span className={cls}>
       <span aria-hidden="true">{f.emoji}</span>
       {f.name}
       {suffix && <span className="font-extrabold opacity-70">{suffix}</span>}
@@ -119,7 +212,6 @@ function FeederChip({ id, size = "md", suffix }) {
 }
 
 function PawDots({ done }) {
-  // 4 little dots showing the day's progress at a glance
   return (
     <div className="flex items-center justify-center gap-1" aria-hidden="true">
       {SLOTS.map((s, i) => (
@@ -142,35 +234,160 @@ export default function MarloFeedingDashboard() {
   const dates = useMemo(() => weekDates(today), [today]);
   const todayIdx = today.getDay();
 
-  const [checks, setChecks] = useState(() => loadChecks(weekKey));
+  const [state, setState] = useState(() => loadLocal(weekKey));
   const [openDay, setOpenDay] = useState(todayIdx);
   const [resetArmed, setResetArmed] = useState(false);
   const [justPopped, setJustPopped] = useState(null);
+  const [me, setMe] = useState(() => readStored(ME_KEY));
+  const [room, setRoom] = useState(() => roomFromUrl() || readStored(ROOM_KEY));
+  // cloud: connecting | synced | offline | expired
+  const [cloud, setCloud] = useState("connecting");
+  const [copied, setCopied] = useState(false);
+
   const resetTimer = useRef(null);
+  const pushTimer = useRef(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const roomRef = useRef(room);
+  roomRef.current = room;
 
-  // Persist to localStorage on every change
+  const checks = state.checks;
+
+  /* ----- local persistence ----- */
   useEffect(() => {
+    writeStored(STORAGE_KEY, JSON.stringify(state));
+  }, [state]);
+
+  /* ----- cloud sync engine ----- */
+
+  const applyMerged = (merged) => {
+    if (!statesEqual(merged, stateRef.current)) setState(merged);
+  };
+
+  const pushToCloud = async () => {
+    const id = roomRef.current;
+    if (!id) return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ weekKey, checks }));
+      // read-merge-write so simultaneous taps from two phones both survive
+      let remote = null;
+      const res = await cloudFetch(`${CLOUD_API}/${id}`);
+      if (res.status === 404) {
+        setCloud("expired");
+        return;
+      }
+      if (res.ok) remote = await res.json();
+      const merged = mergeStates(stateRef.current, remote, weekKey);
+      applyMerged(merged);
+      const put = await cloudFetch(`${CLOUD_API}/${id}`, {
+        method: "PUT",
+        body: JSON.stringify(merged),
+      });
+      setCloud(put.ok ? "synced" : "offline");
     } catch {
-      /* storage unavailable — still works for the session */
+      setCloud("offline");
     }
-  }, [checks, weekKey]);
+  };
 
-  const doneCount = Object.values(checks).filter(Boolean).length;
+  const queuePush = () => {
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(pushToCloud, 600);
+  };
+
+  const pullFromCloud = async () => {
+    const id = roomRef.current;
+    if (!id) return;
+    try {
+      const res = await cloudFetch(`${CLOUD_API}/${id}`);
+      if (res.status === 404) {
+        setCloud("expired");
+        return;
+      }
+      if (!res.ok) throw new Error("bad status");
+      const remote = await res.json();
+      const merged = mergeStates(stateRef.current, remote, weekKey);
+      applyMerged(merged);
+      setCloud("synced");
+      // our device had newer entries the room hasn't seen — publish them
+      if (!statesEqual(merged, normalizeState(remote, weekKey))) queuePush();
+    } catch {
+      setCloud("offline");
+    }
+  };
+
+  const createRoom = async () => {
+    setCloud("connecting");
+    try {
+      const res = await cloudFetch(CLOUD_API, {
+        method: "POST",
+        body: JSON.stringify(stateRef.current),
+      });
+      const loc = res.headers.get("Location") || res.headers.get("location");
+      if (!res.ok || !loc) throw new Error("no room id");
+      const id = loc.split("/").filter(Boolean).pop();
+      setRoom(id);
+      roomRef.current = id;
+      writeStored(ROOM_KEY, id);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("room", id);
+        window.history.replaceState(null, "", url.toString());
+      } catch {
+        /* history API unavailable — link can still be copied below */
+      }
+      setCloud("synced");
+    } catch {
+      setCloud("offline");
+    }
+  };
+
+  // boot: join the room in the URL, or create one so the link is shareable
+  useEffect(() => {
+    if (roomRef.current) {
+      writeStored(ROOM_KEY, roomRef.current);
+      pullFromCloud();
+    } else {
+      createRoom();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // keep fresh: poll while visible + refresh the moment the tab wakes up
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      if (roomRef.current) pullFromCloud();
+      else if (cloud === "offline") createRoom();
+    };
+    const iv = setInterval(tick, POLL_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener("visibilitychange", tick);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cloud]);
+
+  /* ----- interactions ----- */
+
+  const doneCount = Object.values(checks).filter((c) => c && c.on).length;
   const pct = Math.round((doneCount / TOTAL_MEALS) * 100);
-
-  const dayDone = (i) =>
-    SLOTS.filter((s) => checks[`${i}-${s.id}`]).length;
+  const dayDone = (i) => SLOTS.filter((s) => checks[`${i}-${s.id}`]?.on).length;
 
   const toggle = (dayIdx, slotId) => {
     const key = `${dayIdx}-${slotId}`;
-    setChecks((c) => {
-      const next = { ...c, [key]: !c[key] };
-      if (!next[key]) delete next[key];
-      return next;
+    setState((s) => {
+      const cur = s.checks[key];
+      return {
+        ...s,
+        checks: {
+          ...s.checks,
+          // off-entries stay as tombstones so an un-check syncs too
+          [key]: { on: !(cur && cur.on), by: me || "", t: Date.now() },
+        },
+      };
     });
     setJustPopped(key);
+    queuePush();
   };
 
   const handleReset = () => {
@@ -181,18 +398,42 @@ export default function MarloFeedingDashboard() {
       return;
     }
     clearTimeout(resetTimer.current);
-    setChecks({});
+    setState({ weekKey, resetAt: Date.now(), checks: {} });
     setResetArmed(false);
+    queuePush();
+  };
+
+  const pickMe = (id) => {
+    const next = me === id ? "" : id;
+    setMe(next);
+    writeStored(ME_KEY, next);
+  };
+
+  const copyLink = async () => {
+    const link = window.location.href;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      window.prompt("Copy this link and send it to the crew:", link);
+    }
   };
 
   const day = WEEK[openDay];
-  const fmt = (d) =>
-    d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const fmt = (d) => d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
   const todayBanner =
     todayIdx === 6
       ? "Ashley’s got the AM, Liv takes the PM — split-shift Saturday!"
       : `${FEEDERS[WEEK[todayIdx].slots.morning].name}’s on kitten duty today!`;
+
+  const cloudBadge = {
+    synced: { Icon: Cloud, cls: "border-[#A4E0BE] bg-[#DFF5E7] text-[#2E8F60]", label: "Synced — everyone sees this" },
+    connecting: { Icon: RefreshCw, cls: "border-[var(--line)] bg-[var(--card)] text-[var(--sub)]", label: "Connecting…", spin: true },
+    offline: { Icon: CloudOff, cls: "border-[var(--line)] bg-[var(--card)] text-[var(--sub)]", label: "Device-only (no connection)" },
+    expired: { Icon: CloudOff, cls: "border-[#F5C6C6] bg-[#FFEDED] text-[#C4373C]", label: "Shared room expired" },
+  }[cloud];
 
   return (
     <div className="marlo-app min-h-screen w-full pb-12 text-[var(--ink)]">
@@ -241,8 +482,10 @@ export default function MarloFeedingDashboard() {
           0%,100% { transform: rotate(-6deg); } 50% { transform: rotate(-2deg); }
         }
         .marlo-photo { animation: marlo-wiggle 5s ease-in-out infinite; }
+        @keyframes marlo-spin { to { transform: rotate(360deg); } }
+        .marlo-spin { animation: marlo-spin 1.2s linear infinite; }
         @media (prefers-reduced-motion: reduce) {
-          .animate-marlo-pop, .marlo-photo { animation: none; }
+          .animate-marlo-pop, .marlo-photo, .marlo-spin { animation: none; }
           .marlo-app * { transition-duration: 0.01ms !important; }
         }
       `}</style>
@@ -287,7 +530,7 @@ export default function MarloFeedingDashboard() {
           </button>
         </header>
 
-        {/* ---------- weekly progress ---------- */}
+        {/* ---------- weekly progress + team ---------- */}
         <section
           aria-label="Weekly progress"
           className="mt-6 rounded-3xl border-2 border-[var(--line)] bg-[var(--card)] p-4 shadow-[var(--shadow)] sm:p-5"
@@ -306,18 +549,53 @@ export default function MarloFeedingDashboard() {
                 </>
               )}
             </p>
-            <div className="flex flex-wrap items-center gap-1.5" aria-label="Feeding team">
-              <FeederChip id="ashley" size="sm" />
-              <FeederChip id="liv" size="sm" />
-              <FeederChip id="helper" size="sm" suffix="· backup, any shift" />
-            </div>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border-2 px-2.5 py-1 text-[11px] font-bold ${cloudBadge.cls}`}
+              role="status"
+            >
+              <cloudBadge.Icon className={`h-3.5 w-3.5 ${cloudBadge.spin ? "marlo-spin" : ""}`} aria-hidden="true" />
+              {cloudBadge.label}
+            </span>
           </div>
+
           <div className="mt-3 h-4 overflow-hidden rounded-full bg-[var(--line)]" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
             <div
               className="h-full rounded-full bg-gradient-to-r from-[#F48FBE] via-[#FDD26E] to-[#8CD9AF] transition-all duration-500 ease-out"
               style={{ width: `${Math.max(pct, doneCount > 0 ? 4 : 0)}%` }}
             />
           </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-xs font-bold text-[var(--sub)]">Tap your name so checkmarks are signed:</span>
+            {Object.keys(FEEDERS).map((id) => (
+              <FeederChip key={id} id={id} size="sm" selected={me === id} onClick={() => pickMe(id)} />
+            ))}
+          </div>
+
+          {cloud === "synced" && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border-2 border-dashed border-[#A4E0BE] bg-[#EFFAF3] px-3 py-2 text-xs font-bold text-[#2E8F60]">
+              <span>🔗 One link for the whole crew — send it to Ashley &amp; Liv so everyone’s taps land in the same tracker.</span>
+              <button
+                onClick={copyLink}
+                className="inline-flex items-center gap-1 rounded-full border-2 border-[#A4E0BE] bg-white px-2.5 py-1 font-extrabold transition-transform hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#2E8F60]"
+              >
+                {copied ? <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+                {copied ? "Copied!" : "Copy link"}
+              </button>
+            </div>
+          )}
+
+          {cloud === "expired" && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border-2 border-dashed border-[#F5C6C6] bg-[#FFF5F5] px-3 py-2 text-xs font-bold text-[#C4373C]">
+              <span>The shared room went to sleep (30 days unused). Start a fresh one and re-share the link:</span>
+              <button
+                onClick={createRoom}
+                className="inline-flex items-center gap-1 rounded-full border-2 border-[#F5C6C6] bg-white px-2.5 py-1 font-extrabold transition-transform hover:-translate-y-0.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C4373C]"
+              >
+                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> New shared room
+              </button>
+            </div>
+          )}
         </section>
 
         {/* ---------- main grid ---------- */}
@@ -401,7 +679,9 @@ export default function MarloFeedingDashboard() {
               <ul className="grid gap-3 sm:grid-cols-2">
                 {SLOTS.map(({ id, label, time, Icon }) => {
                   const key = `${openDay}-${id}`;
-                  const checked = !!checks[key];
+                  const entry = checks[key];
+                  const checked = !!(entry && entry.on);
+                  const fedBy = checked && entry.by && FEEDERS[entry.by] ? FEEDERS[entry.by] : null;
                   const feeder = FEEDERS[day.slots[id]];
                   return (
                     <li key={id}>
@@ -434,7 +714,8 @@ export default function MarloFeedingDashboard() {
                         </span>
                         <span className={`min-w-0 flex-1 ${checked ? "text-[#4A2B3A]" : ""}`}>
                           <span className={`font-display block font-extrabold leading-tight ${checked ? "opacity-60" : ""}`}>
-                            {label} {checked && "· fed! 🐟"}
+                            {label}
+                            {checked && (fedBy ? ` · fed by ${fedBy.name} ${fedBy.emoji}` : " · fed! 🐟")}
                           </span>
                           <span className={`block text-sm font-bold text-[var(--sub)] ${checked ? "line-through opacity-60" : ""}`}>
                             {time}
@@ -498,7 +779,7 @@ export default function MarloFeedingDashboard() {
 
         <footer className="mt-10 text-center text-sm font-bold text-[var(--sub)]">
           Made with <Heart className="inline h-4 w-4 -translate-y-px text-[#F48FBE]" aria-hidden="true" fill="currentColor" /> for
-          Marlo · checkmarks auto-save on this device
+          Marlo · one shared link keeps the whole crew in sync
         </footer>
       </div>
     </div>
